@@ -2,6 +2,10 @@ import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
+    # Database Configuration
+    DB_ENGINE: str = "sqlite"  # 'sqlite' or 'postgres'
+    DB_SQLITE_PATH: str = "candidates.db"
+    
     # PostgreSQL Configuration
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432
@@ -12,6 +16,12 @@ class Settings(BaseSettings):
     # Redis Configuration
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
+
+    # Google Sheets Configuration
+    GOOGLE_SHEET_KEY: str = ""
+    GOOGLE_SHEET_TAB: str = "Sheet1"
+    GOOGLE_SERVICE_ACCOUNT_FILE: str = "service_account.json"
+    USE_MOCK_SHEETS: bool = True
 
     # Sync Configuration
     SYNC_BATCH_SIZE: int = 1000

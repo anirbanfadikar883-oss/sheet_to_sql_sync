@@ -21,3 +21,8 @@ env/
 *.njsproj
 *.sln
 *.swp
+
+# Generated mock data & databases
+candidates_dummy.csv
+*.db
+

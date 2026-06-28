@@ -7,10 +7,25 @@ from src.rate_limiter import TokenBucketRateLimiter
 
 logger = logging.getLogger("deltasync.engine")
 
-def calculate_row_hash(name: str, phone: str, status: str) -> str:
-    """Computes MD5 hash for candidate record data columns."""
-    normalized = f"{str(name).strip()}|{str(phone).strip()}|{str(status).strip()}"
+# Schema columns of the 30-column candidate grid (excluding row_number & metadata)
+SCHEMA_COLUMNS = [
+    "candidate_id", "first_name", "last_name", "email", "phone",
+    "alternate_phone", "dob", "gender", "current_location", "preferred_location",
+    "highest_qualification", "graduation_year", "total_experience_years", "current_company", "current_designation",
+    "current_ctc", "expected_ctc", "notice_period_days", "skills", "resume_status",
+    "resume_path", "recruiter_name", "sourcing_channel", "sourcing_date", "screening_status",
+    "interview_date", "interview_feedback", "offer_status", "joining_date", "remarks"
+]
+
+def calculate_row_hash(record: dict) -> str:
+    """Computes MD5 hash for candidate record columns."""
+    normalized = "|".join([str(record.get(col, "")).strip() for col in SCHEMA_COLUMNS])
     return hashlib.md5(normalized.encode("utf-8")).hexdigest()
+
+def is_row_empty(record: dict) -> bool:
+    """Returns True if the core descriptive fields of a candidate row are empty."""
+    core_fields = ["candidate_id", "first_name", "last_name", "phone"]
+    return all(not str(record.get(col, "")).strip() for col in core_fields)
 
 class SyncEngine:
     def __init__(self, rate_limiter: TokenBucketRateLimiter):
@@ -19,7 +34,7 @@ class SyncEngine:
     async def execute_sync(self, records: list[dict]) -> dict:
         """
         Executes Change Data Capture (CDC) synchronization.
-        Uses Redis to filter out unchanged rows and performs batch updates to PostgreSQL.
+        Uses cached row hashes to sync only modified rows.
         """
         lock_name = "candidate_sync"
         
@@ -32,7 +47,8 @@ class SyncEngine:
             "total_records": len(records),
             "processed": 0,
             "updated": 0,
-            "skipped": 0
+            "skipped": 0,
+            "soft_deleted": 0
         }
 
         try:
@@ -56,54 +72,97 @@ class SyncEngine:
             await cache.release_lock(lock_name)
 
     async def _sync_chunk(self, chunk: list[dict], stats: dict):
-        # Pre-compute hashes and map them
-        candidate_ids = []
+        row_numbers = []
         record_hashes = {}
-        for record in chunk:
-            cid = record["candidate_id"]
-            name = record["name"]
-            phone = record["phone"]
-            status = record["status"]
-            candidate_ids.append(cid)
-            record_hashes[cid] = calculate_row_hash(name, phone, status)
+        empty_rows = {}
 
-        # 2. Bulk fetch cached hashes from Redis
-        cached_hashes = await cache.get_row_hashes(candidate_ids)
-        # Create mapping of candidate_id -> cached_hash
-        cache_map = dict(zip(candidate_ids, cached_hashes))
+        for record in chunk:
+            row_num = record["row_number"]
+            row_numbers.append(row_num)
+            
+            # Check if row has been cleared by HR team members
+            empty = is_row_empty(record)
+            empty_rows[row_num] = empty
+            
+            if empty:
+                # Clear hash so it gets matched if previously written
+                record_hashes[row_num] = ""
+            else:
+                record_hashes[row_num] = calculate_row_hash(record)
+
+        # 2. Fetch cached hashes from Redis/LocalCache by row_number
+        cached_hashes = await cache.get_row_hashes(row_numbers)
+        cache_map = dict(zip(row_numbers, cached_hashes))
 
         to_upsert = []
         redis_updates = {}
 
         for record in chunk:
-            cid = record["candidate_id"]
-            current_hash = record_hashes[cid]
-            cached_hash = cache_map.get(cid)
+            row_num = record["row_number"]
+            current_hash = record_hashes[row_num]
+            cached_hash = cache_map.get(row_num)
 
             # 3. MD5 Hash comparison
             if cached_hash == current_hash:
                 stats["skipped"] += 1
-                logger.debug(f"Candidate {cid} hash matches. Skipping database write.")
+                continue
+
+            # If hash is mismatched/missing, process update
+            is_deleted = empty_rows[row_num]
+            
+            # Pack parameters in correct database order
+            data_tuple = (
+                row_num,
+                record.get("candidate_id", ""),
+                record.get("first_name", ""),
+                record.get("last_name", ""),
+                record.get("email", ""),
+                record.get("phone", ""),
+                record.get("alternate_phone", ""),
+                record.get("dob", ""),
+                record.get("gender", ""),
+                record.get("current_location", ""),
+                record.get("preferred_location", ""),
+                record.get("highest_qualification", ""),
+                # Safe casting to int
+                int(record.get("graduation_year", 0)) if str(record.get("graduation_year", 0)).strip().isdigit() else 0,
+                int(record.get("total_experience_years", 0)) if str(record.get("total_experience_years", 0)).strip().isdigit() else 0,
+                record.get("current_company", ""),
+                record.get("current_designation", ""),
+                int(record.get("current_ctc", 0)) if str(record.get("current_ctc", 0)).strip().isdigit() else 0,
+                int(record.get("expected_ctc", 0)) if str(record.get("expected_ctc", 0)).strip().isdigit() else 0,
+                int(record.get("notice_period_days", 0)) if str(record.get("notice_period_days", 0)).strip().isdigit() else 0,
+                record.get("skills", ""),
+                record.get("resume_status", ""),
+                record.get("resume_path", ""),
+                record.get("recruiter_name", ""),
+                record.get("sourcing_channel", ""),
+                record.get("sourcing_date", ""),
+                record.get("screening_status", ""),
+                record.get("interview_date", ""),
+                record.get("interview_feedback", ""),
+                record.get("offer_status", ""),
+                record.get("joining_date", ""),
+                record.get("remarks", ""),
+                is_deleted
+            )
+            
+            to_upsert.append(data_tuple)
+            redis_updates[row_num] = current_hash
+            
+            if is_deleted:
+                stats["soft_deleted"] += 1
             else:
-                # Mismatch or missing -> queue for update
-                to_upsert.append((
-                    cid,
-                    record["name"],
-                    record["phone"],
-                    record["status"]
-                ))
-                redis_updates[cid] = current_hash
                 stats["updated"] += 1
 
         # 4. If we have updates, apply them under rate-limiting controls
         if to_upsert:
-            # Rate limiting check: acquire 1 token per updated candidate
+            # Throttle database write operations
             await self.rate_limiter.acquire(len(to_upsert))
             
-            # Execute batch insert/update to Postgres
-            logger.info(f"Upserting {len(to_upsert)} records to database...")
+            logger.info(f"Upserting {len(to_upsert)} rows to the SQL database...")
             await db.upsert_candidates(to_upsert)
 
-            # Sync new hashes back to Redis
-            logger.debug(f"Updating {len(redis_updates)} row hashes in Redis cache...")
+            # Sync new hashes back to cache
+            logger.debug(f"Updating {len(redis_updates)} row hashes in cache...")
             await cache.set_row_hashes(redis_updates)

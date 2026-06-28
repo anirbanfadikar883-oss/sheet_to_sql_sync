@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import sys
+import time
 from src.config import settings
 from src.database import db
 from src.cache import cache
+from src.sheets_client import sheets_client
 from src.rate_limiter import TokenBucketRateLimiter
 from src.sync_engine import SyncEngine
 
@@ -15,27 +17,32 @@ logging.basicConfig(
 )
 logger = logging.getLogger("deltasync.main")
 
-def generate_mock_records(count: int, offset: int = 0) -> list[dict]:
-    """Generates a list of mock candidate dictionaries representing sheet rows."""
-    records = []
-    for idx in range(1 + offset, count + 1 + offset):
-        records.append({
-            "candidate_id": f"CAN_{idx:05d}",
-            "name": f"Candidate Name {idx}",
-            "phone": f"+9198765{idx:05d}"[-10:],  # Extract last 10 digits as normalized phone
-            "status": "Screened"
-        })
-    return records
-
 async def run_pipeline():
-    logger.info("Starting DeltaSync pipeline execution...")
-
-    # 1. Connect to PostgreSQL and Redis
+    logger.info("==================================================")
+    logger.info("        DeltaSync Pipeline Starting              ")
+    logger.info("==================================================")
+    logger.info(f"Database Engine: {settings.DB_ENGINE.upper()}")
+    logger.info(f"Sheets Mode:     {'MOCK (CSV)' if settings.USE_MOCK_SHEETS else 'LIVE (Google Sheets API)'}")
+    
+    # 1. Connect to Database (SQLite / Postgres) and Cache (In-Memory / Redis)
     await db.init_db()
     await cache.connect()
 
-    # 2. Initialize Token Bucket Rate Limiter and Sync Engine
-    # Using configured settings. Adjust in .env to speed up / slow down sync speed.
+    # 2. Fetch candidate rows (Live Google Sheet or Local CSV)
+    start_fetch = time.monotonic()
+    records = await sheets_client.fetch_records()
+    fetch_duration = time.monotonic() - start_fetch
+    logger.info(f"Fetched {len(records)} candidate rows in {fetch_duration:.2f}s.")
+
+    if not records:
+        logger.warning("No records found to synchronize.")
+        await db.disconnect()
+        await cache.disconnect()
+        return
+
+    # 3. Initialize Token Bucket Rate Limiter and Sync Engine
+    # RATE_LIMIT_TOKENS sets the maximum bucket capacity.
+    # RATE_LIMIT_REFILL_RATE sets tokens refilled per second.
     rate_limiter = TokenBucketRateLimiter(
         max_tokens=settings.RATE_LIMIT_TOKENS,
         refill_rate=settings.RATE_LIMIT_REFILL_RATE
@@ -43,45 +50,33 @@ async def run_pipeline():
     engine = SyncEngine(rate_limiter)
 
     try:
-        # Run 1: Initial load (150 Records)
-        # With default RATE_LIMIT_TOKENS=100 and RATE_LIMIT_REFILL_RATE=10, 
-        # this will consume 100 tokens instantly and block for ~5.0 seconds to refill the remaining 50.
-        logger.info("=== Run 1: Initial Sync (150 Records) ===")
-        mock_source_1 = generate_mock_records(150)
-        result_1 = await engine.execute_sync(mock_source_1)
-        logger.info(f"Run 1 Metrics: {result_1['metrics']}")
-
-        # Run 2: Redundant check (duplicate input, expect 100% skipped, 0 database writes)
-        # This execution will bypass database operations and rate limiting, returning instantly.
-        logger.info("=== Run 2: Redundant Sync (Same 150 Records) ===")
-        result_2 = await engine.execute_sync(mock_source_1)
-        logger.info(f"Run 2 Metrics: {result_2['metrics']}")
-
-        # Run 3: Delta Load (30 Updates + 20 Additions)
-        # Modify 30 existing records, add 20 completely new records. Total updates = 50.
-        # Since 50 <= 100 token bucket capacity, it completes immediately.
-        logger.info("=== Run 3: Delta Load (30 Updates + 20 Additions) ===")
-        mock_source_3 = generate_mock_records(150)  # Reset source base
+        # Run 1: Main synchronization
+        logger.info("=== Starting CDC Synchronization Run ===")
+        start_sync = time.monotonic()
+        result = await engine.execute_sync(records)
+        sync_duration = time.monotonic() - start_sync
         
-        # Modify 30 records
-        for i in range(30):
-            mock_source_3[i]["status"] = "Offered"
-            mock_source_3[i]["name"] = f"{mock_source_3[i]['name']} (Updated)"
-            
-        # Add 20 new records
-        new_records = generate_mock_records(20, offset=150)
-        mock_source_3.extend(new_records)
+        logger.info(f"Sync complete in {sync_duration:.2f}s.")
+        logger.info(f"Metrics: {result.get('metrics', {})}")
+
+        # Run 2: Redundant check (runs CDC immediately again)
+        # Hash checks should instantly skip 100% of the rows.
+        logger.info("=== Starting Redundant CDC Verification Run ===")
+        start_sync_2 = time.monotonic()
+        result_2 = await engine.execute_sync(records)
+        sync_duration_2 = time.monotonic() - start_sync_2
         
-        result_3 = await engine.execute_sync(mock_source_3)
-        logger.info(f"Run 3 Metrics: {result_3['metrics']}")
+        logger.info(f"Verification complete in {sync_duration_2:.2f}s (All operations should be skipped).")
+        logger.info(f"Metrics: {result_2.get('metrics', {})}")
 
     except Exception as e:
-        logger.error(f"Pipeline crashed: {str(e)}")
+        logger.error(f"Pipeline execution crashed: {str(e)}", exc_info=True)
     finally:
-        # 3. Gracefully disconnect from database and cache connections
+        # 4. Gracefully disconnect database and cache
         await db.disconnect()
         await cache.disconnect()
-        logger.info("Pipeline execution completed.")
+        logger.info("DeltaSync Pipeline execution complete.")
+        logger.info("==================================================")
 
 if __name__ == "__main__":
     asyncio.run(run_pipeline())

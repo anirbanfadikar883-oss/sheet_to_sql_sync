@@ -1,28 +1,31 @@
-# DeltaSync: High-Throughput Change Data Capture (CDC) Sync Engine
+# DeltaSync: High-Throughput Google Sheets to SQL Sync Engine
 
-DeltaSync is a production-grade, fully asynchronous data synchronization service built in Python. It replicates raw, rate-limited datasets (such as Google Sheets, CSV dumps, or external SaaS webhooks) into a relational database (PostgreSQL) under strict API write quotas.
+DeltaSync is a production-grade, highly modular, fully asynchronous Change Data Capture (CDC) service written in Python. It synchronizes tabular spreadsheets (such as live Google Sheets edited by HR teams) into a relational database (PostgreSQL or SQLite) under strict API write quotas.
 
-By utilizing **Redis-based Change Data Capture (CDC)**, DeltaSync computes MD5 hashes of row payloads to filter out duplicate records instantly. This architecture reduces expensive database operations and protects downstream APIs from quota exhaustion.
+To enable easy local development and cross-environment portability, DeltaSync is designed with **automatic local fallbacks**:
+*   **Database Fallback:** Uses SQLite locally if PostgreSQL is offline or unconfigured.
+*   **Caching & Lock Fallback:** Uses an in-memory dictionary-based caching/lock system if Redis is offline or unconfigured.
+*   **API Client Fallback:** Fallback to reading locally generated mock CSV data if Google Sheets credentials are not configured.
 
 ---
 
 ## 🚀 Key Architectural Highlights
 
-*   **Change Data Capture (CDC):** Uses in-memory Redis keys to store and check MD5 hashes of row contents, enabling bulk delta detection and filtering unchanged data in $O(1)$ time.
-*   **Asynchronous I/O Execution:** Built entirely on Python's `asyncio`, utilizing `asyncpg` for PostgreSQL connection pooling and `redis.asyncio` for non-blocking caching operations.
-*   **Distributed Locking:** Prevents sync-process collisions and race conditions during concurrent runs using a Redis-backed mutual exclusion (mutex) lock with Time-To-Live (TTL) auto-release.
-*   **Token Bucket Rate Limiter:** Implements a custom asynchronous Token Bucket algorithm with chunk-splitting to safely execute updates within the constraints of third-party API rate limits.
-*   **Dry-Run In-Memory Simulation:** Includes a stateful mock runner using runtime monkeypatching to simulate pipeline runs and rate-limiting behaviors with zero dependencies.
-*   **Containerized Infrastructure:** Pre-configured Docker Compose file to spin up localized PostgreSQL and Redis containers with persistent volume mounts.
+*   **Change Data Capture (CDC):** Uses MD5 hashes computed dynamically over all 30 candidate data columns to filter out duplicate records in $O(1)$ time, protecting downstream APIs and database connections from excessive operations.
+*   **Row-Number Primary Key:** HR team members frequently add, remove, or modify candidate columns. By using the spreadsheet's **row number** (1-indexed) as the true SQL primary key, the pipeline maintains strict row positioning alignment and eliminates candidate duplicate appends.
+*   **Soft Deletions:** If an HR user clears a row's core information (first name, phone, candidate ID) in Google Sheets, the engine detects this and maps it as `is_deleted = TRUE` in the database, preserving historical candidate profiles.
+*   **API Resilience Guard (`safe_api_call`):** Protects sheet API reads from exhaustion by wrapping `gspread` requests in an exponential backoff retry handler that handles `HTTP 429` (Too Many Requests) and `HTTP 503` (Service Unavailable) codes.
+*   **Token Bucket Rate Limiter:** An asynchronous Token Bucket limiter with automatic chunk splitting, allowing large transactions to be safely throttled.
 
 ---
 
-## 🛠️ Tech Stack
+## 🛠️ Tech Stack & Dependencies
 
 *   **Language:** Python 3.10+
-*   **Primary Database:** PostgreSQL 16
-*   **In-Memory Cache & Lock Manager:** Redis 7
-*   **Database Client:** `asyncpg` (Asynchronous driver)
+*   **Relational Database:** PostgreSQL 16 (Production) / SQLite 3 (Local Fallback)
+*   **In-Memory Cache & Lock:** Redis 7 (Production) / In-memory python dictionary (Local Fallback)
+*   **Database Clients:** `asyncpg` (Postgres) / `aiosqlite` (SQLite)
+*   **Google Sheets Integration:** `gspread` & `google-auth`
 *   **Config Validation:** `pydantic-settings`
 *   **Testing Suite:** `pytest`, `pytest-asyncio`
 
@@ -32,59 +35,78 @@ By utilizing **Redis-based Change Data Capture (CDC)**, DeltaSync computes MD5 h
 
 ```text
 sheet_to_sql_sync/
-  ├── docker-compose.yml       # Sets up local PostgreSQL and Redis containers
-  ├── requirements.txt         # Package dependencies
-  ├── .env.example             # Template for local environment configs
+  ├── docker-compose.yml       # Production-ready PostgreSQL and Redis containers
+  ├── requirements.txt         # Package dependencies (gspread, aiosqlite, asyncpg, etc.)
+  ├── .env.example             # Configuration template for local/production environments
+  ├── .env                     # Current active runtime environment configurations
+  ├── scripts/
+  │    └── generate_dummy_csv.py  # Utility to generate 10,000+ row candidate test data
   ├── src/
   │    ├── __init__.py
-  │    ├── config.py           # Config validation using Pydantic Settings
-  │    ├── database.py         # PostgreSQL connection pool and batch queries
-  │    ├── cache.py            # Redis bulk hash operations & distributed locks
-  │    ├── rate_limiter.py     # Token Bucket rate limiter with chunk splitting
-  │    ├── sync_engine.py      # Core Change Data Capture CDC algorithm
-  │    ├── main.py             # Containerized simulation orchestrator
-  │    └── main_in_memory.py   # Dependency-free dry-run orchestrator
+  │    ├── config.py           # Configuration management via Pydantic settings
+  │    ├── sheets_client.py    # Google Sheets API client with safe retries & CSV fallback
+  │    ├── database.py         # Dual SQL database adapter (PostgreSQL + SQLite)
+  │    ├── cache.py            # Dual cache manager (Redis + local in-memory lock/hashes)
+  │    ├── rate_limiter.py     # Asynchronous Token Bucket rate limiter
+  │    ├── sync_engine.py      # MD5-based CDC sync logic & soft-delete triggers
+  │    ├── main.py             # Main pipeline orchestrator (loads config, executes runs)
+  │    └── main_in_memory.py   # Zero-dependency local dry-run launcher
   └── tests/
        ├── __init__.py
-       └── test_sync.py        # Async test suite utilizing unittest mocks
+       └── test_sync.py        # Complete async test suite (tests limiter, hashing, and CDC)
 ```
 
 ---
 
 ## ⚙️ Quickstart Guide
 
-### Prerequites
-*   Python 3.10 or higher
-*   Docker Desktop (Optional, only for database-backed runs)
-
 ### 1. Installation & Environment Setup
 Clone the repository and set up a Python virtual environment:
 ```bash
-git clone https://github.com/<your-username>/sheet-to-sql-sync.git
-cd sheet-to-sql-sync
+# Set up virtual environment
 python -m venv .venv
 .venv\Scripts\activate
+
+# Install required dependencies
 pip install -r requirements.txt
 ```
 
-### 2. Run the In-Memory Simulation (Dry Run)
-Execute the dry-run simulation immediately to watch the CDC engine and rate-limiter in action without spinning up PostgreSQL or Redis:
+### 2. Generate and Import Test Data (10,000+ rows, 30 columns)
+Generate a massive candidate sheet containing 10,000 realistic rows:
+```bash
+python scripts/generate_dummy_csv.py
+```
+This generates a file named `candidates_dummy.csv` in the root folder.
+*   **To sync locally:** The pipeline will automatically read from this local CSV if `USE_MOCK_SHEETS=true` or if credentials are missing.
+*   **To sync live:** Go to Google Sheets, create a new spreadsheet, click **File** -> **Import** -> **Upload**, upload `candidates_dummy.csv`, and choose **Replace spreadsheet**. Copy your spreadsheet's key from the URL and paste it into the `GOOGLE_SHEET_KEY` variable in `.env`.
+
+### 3. Run Local Mock Mode (Zero Configuration Required)
+Test the pipeline immediately with zero service dependencies (uses local SQLite + local CSV reader + local memory cache):
 ```bash
 python -m src.main_in_memory
 ```
+This will sync the mock CSV data into a local `candidates_mock.db` SQLite file, print processing metrics, and then clean up the file.
 
-### 3. Run Containerized Production Mode
-When Docker Desktop is running, launch the backing database and cache containers:
-```bash
-docker compose up -d
-```
-Then run the production pipeline:
-```bash
-python -m src.main
-```
+### 4. Run Production Mode (PostgreSQL + Redis + Google Sheets)
+1. Ensure Docker is running. Start the database and cache container services:
+   ```bash
+   docker compose up -d
+   ```
+2. Place your Google Sheets API Service Account key JSON in the project root as `service_account.json`.
+3. Edit your `.env` configuration file:
+   ```env
+   DB_ENGINE=postgres
+   USE_MOCK_SHEETS=false
+   GOOGLE_SHEET_KEY=your_spreadsheet_key_here
+   GOOGLE_SHEET_TAB=Sheet1
+   ```
+4. Run the production pipeline:
+   ```bash
+   python -m src.main
+   ```
 
-### 4. Execute the Test Suite
-Verify the logical correctness of the synchronization engine and rate limiter:
+### 5. Run the Test Suite
+Ensure the logical correctness of the synchronization system, rate limiter, and CDC engine:
 ```bash
 python -m pytest
 ```
