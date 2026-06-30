@@ -1,112 +1,134 @@
-# DeltaSync: High-Throughput Google Sheets to SQL Sync Engine
+# Google Sheets to SQL Sync Engine (sheet_to_sql_sync)
 
-DeltaSync is a production-grade, highly modular, fully asynchronous Change Data Capture (CDC) service written in Python. It synchronizes tabular spreadsheets (such as live Google Sheets edited by HR teams) into a relational database (PostgreSQL or SQLite) under strict API write quotas.
+A synchronous Python utility designed to synchronize candidate spreadsheets to a local SQL database (SQLite) using a Change Data Capture (CDC) engine based on MD5 hashing. 
 
-To enable easy local development and cross-environment portability, DeltaSync is designed with **automatic local fallbacks**:
-*   **Database Fallback:** Uses SQLite locally if PostgreSQL is offline or unconfigured.
-*   **Caching & Lock Fallback:** Uses an in-memory dictionary-based caching/lock system if Redis is offline or unconfigured.
-*   **API Client Fallback:** Fallback to reading locally generated mock CSV data if Google Sheets credentials are not configured.
+This repository is built as an honest, defensible portfolio piece mirroring the exact production patterns and design decisions implemented in a recruitment automation pipeline at Finploy.
 
 ---
 
-## 🚀 Key Architectural Highlights
+## What Problem This Solves
+In early-stage recruitment environments, non-technical HR teams work directly inside Google Sheets to manage candidate pipelines, edit records, and update recruitment remarks. However, directly querying sheets for analytics, matching candidates, or building historical reports is slow, rate-limited, and fragile. 
 
-*   **Change Data Capture (CDC):** Uses MD5 hashes computed dynamically over all 30 candidate data columns to filter out duplicate records in $O(1)$ time, protecting downstream APIs and database connections from excessive operations.
-*   **Row-Number Primary Key:** HR team members frequently add, remove, or modify candidate columns. By using the spreadsheet's **row number** (1-indexed) as the true SQL primary key, the pipeline maintains strict row positioning alignment and eliminates candidate duplicate appends.
-*   **Soft Deletions:** If an HR user clears a row's core information (first name, phone, candidate ID) in Google Sheets, the engine detects this and maps it as `is_deleted = TRUE` in the database, preserving historical candidate profiles.
-*   **API Resilience Guard (`safe_api_call`):** Protects sheet API reads from exhaustion by wrapping `gspread` requests in an exponential backoff retry handler that handles `HTTP 429` (Too Many Requests) and `HTTP 503` (Service Unavailable) codes.
-*   **Token Bucket Rate Limiter:** An asynchronous Token Bucket limiter with automatic chunk splitting, allowing large transactions to be safely throttled.
-
----
-
-## 🛠️ Tech Stack & Dependencies
-
-*   **Language:** Python 3.10+
-*   **Relational Database:** PostgreSQL 16 (Production) / SQLite 3 (Local Fallback)
-*   **In-Memory Cache & Lock:** Redis 7 (Production) / In-memory python dictionary (Local Fallback)
-*   **Database Clients:** `asyncpg` (Postgres) / `aiosqlite` (SQLite)
-*   **Google Sheets Integration:** `gspread` & `google-auth`
-*   **Config Validation:** `pydantic-settings`
-*   **Testing Suite:** `pytest`, `pytest-asyncio`
+This utility bridges that gap by running a scheduler that continuously reads the Google Sheet and updates a SQLite candidate database, enabling:
+- High-performance SQL queries, reporting, and downstream data integration.
+- A reliable audit trail of edits and updates.
+- Decoupling operational workflows (Google Sheets) from data consumers.
 
 ---
 
-## 📂 Project Directory Structure
+## Key Design Decisions & Architecture
 
-```text
+### 1. MD5 Change Data Capture (CDC)
+The Google Sheets API has strict rate limits. Reading all rows and performing cell-by-cell SQL upserts is incredibly slow and database-intensive. To resolve this, this utility computes a single MD5 hash from the data columns of each row. 
+By comparing this hash against a persistent local database table (`row_hashes`), the engine instantly identifies which rows have changed, skipping database writes for all unchanged rows.
+
+### 2. Row Number (`row_number`) as the SQL Primary Key
+HR teams frequently insert and delete rows, or update names/emails. Using candidate IDs or emails as primary keys leads to key conflicts and index corruption when structural changes occur in the sheet. 
+Using the sheet's `row_number` as the SQL primary key ensures that the database matches the positional reality of the spreadsheet, making updates and troubleshooting predictable.
+
+### 3. Core Field Soft-Deletion
+If an HR team member clears or deletes a row in the spreadsheet, it should not silently vanish from the SQL database, as this would break downstream analytics and history tracking. 
+When the core candidate fields (`candidate_id`, `full_name`, `phone`) are detected as blank, the sync engine marks `is_deleted = 1` in the database, preserving the row position and previous metadata while marking the candidate as deleted.
+
+### 4. API Resilience and Retry Backoff
+To harden the sync engine against transient network failures and Google API quota limits (HTTP 429 and 503 errors), all client worksheet calls are wrapped in a robust, synchronous retry wrapper (`safe_api_call`) that implements exponential backoff with random jitter.
+
+---
+
+## Technical Stack & Dependencies
+This project is written in synchronous Python and avoids async complexity, Docker containers, or distributed caching.
+- **gspread**: For interacting with the Google Sheets API.
+- **google-auth**: For service account authentication.
+- **python-dotenv**: For clean, environment-based configurations.
+- **sqlite3**: Built-in SQLite database engine.
+
+---
+
+## Repository File Structure
+```
 sheet_to_sql_sync/
-  ├── docker-compose.yml       # Production-ready PostgreSQL and Redis containers
-  ├── requirements.txt         # Package dependencies (gspread, aiosqlite, asyncpg, etc.)
-  ├── .env.example             # Configuration template for local/production environments
-  ├── .env                     # Current active runtime environment configurations
-  ├── scripts/
-  │    └── generate_dummy_csv.py  # Utility to generate 10,000+ row candidate test data
-  ├── src/
-  │    ├── __init__.py
-  │    ├── config.py           # Configuration management via Pydantic settings
-  │    ├── sheets_client.py    # Google Sheets API client with safe retries & CSV fallback
-  │    ├── database.py         # Dual SQL database adapter (PostgreSQL + SQLite)
-  │    ├── cache.py            # Dual cache manager (Redis + local in-memory lock/hashes)
-  │    ├── rate_limiter.py     # Asynchronous Token Bucket rate limiter
-  │    ├── sync_engine.py      # MD5-based CDC sync logic & soft-delete triggers
-  │    ├── main.py             # Main pipeline orchestrator (loads config, executes runs)
-  │    └── main_in_memory.py   # Zero-dependency local dry-run launcher
-  └── tests/
-       ├── __init__.py
-       └── test_sync.py        # Complete async test suite (tests limiter, hashing, and CDC)
+├── .env.example            # Environment configuration template
+├── .env                    # Local environment settings (gitignored)
+├── .gitignore              # Excludes credentials, database files, and caches
+├── requirements.txt        # Simple dependencies (gspread, google-auth, python-dotenv)
+├── README.md               # Honest story and guide of what this project is
+├── demo_data/
+│   └── candidates_demo.csv # Generated fake candidate data (~50 rows) for zero-config run
+├── scripts/
+│   └── generate_demo_csv.py# Generates candidates_demo.csv
+└── src/
+    ├── __init__.py
+    ├── config.py           # Handles environment-specific credentials for LIVE/DEMO modes
+    ├── sheets_client.py    # Fetches records (live Google Sheets vs. fallback CSV) with retry wrapper
+    ├── database.py         # SQLite connection manager and upsert queries
+    ├── sync_engine.py      # MD5 CDC engine, empty-row soft-delete, and sync statistics
+    └── main.py             # Orchestrator running single executions or a scheduler loop
 ```
 
 ---
 
-## ⚙️ Quickstart Guide
+## Getting Started
 
-### 1. Installation & Environment Setup
-Clone the repository and set up a Python virtual environment:
+### Prerequisites
+- Python 3.8 or higher.
+- `pip` package manager.
+
+### 1. Installation
+Clone the repository and install the required packages:
 ```bash
-# Set up virtual environment
-python -m venv .venv
-.venv\Scripts\activate
-
-# Install required dependencies
+git clone https://github.com/anirbanfadikar/sheet_to_sql_sync.git
+cd sheet_to_sql_sync
 pip install -r requirements.txt
 ```
 
-### 2. Generate and Import Test Data (10,000+ rows, 30 columns)
-Generate a massive candidate sheet containing 10,000 realistic rows:
-```bash
-python scripts/generate_dummy_csv.py
-```
-This generates a file named `candidates_dummy.csv` in the root folder.
-*   **To sync locally:** The pipeline will automatically read from this local CSV if `USE_MOCK_SHEETS=true` or if credentials are missing.
-*   **To sync live:** Go to Google Sheets, create a new spreadsheet, click **File** -> **Import** -> **Upload**, upload `candidates_dummy.csv`, and choose **Replace spreadsheet**. Copy your spreadsheet's key from the URL and paste it into the `GOOGLE_SHEET_KEY` variable in `.env`.
+### 2. Run in Demo Mode (Zero Setup, 30 Seconds)
+By default, the `.env` file is set to `APP_MODE=demo`. This reads candidates from the local `demo_data/candidates_demo.csv` file and writes to `candidates_demo.db`.
 
-### 3. Run Local Mock Mode (Zero Configuration Required)
-Test the pipeline immediately with zero service dependencies (uses local SQLite + local CSV reader + local memory cache):
+To run the sync once:
 ```bash
-python -m src.main_in_memory
+python -m src.main --once
 ```
-This will sync the mock CSV data into a local `candidates_mock.db` SQLite file, print processing metrics, and then clean up the file.
 
-### 4. Run Production Mode (PostgreSQL + Redis + Google Sheets)
-1. Ensure Docker is running. Start the database and cache container services:
-   ```bash
-   docker compose up -d
-   ```
-2. Place your Google Sheets API Service Account key JSON in the project root as `service_account.json`.
-3. Edit your `.env` configuration file:
+Run again immediately, and watch the CDC engine skip 100% of the rows because no changes were made:
+```bash
+python -m src.main --once
+```
+
+To run the sync on a scheduler (every 5 minutes by default, configurable via `SYNC_INTERVAL_SECONDS`):
+```bash
+python -m src.main
+```
+
+---
+
+## Live Mode Setup (Google Sheets API Integration)
+
+To connect the sync engine to a real, live Google Sheet:
+
+1. **Get Service Account Credentials**:
+   - Go to the [Google Cloud Console](https://console.cloud.google.com/).
+   - Enable the **Google Sheets API** and **Google Drive API**.
+   - Create a Service Account and download the key file as a JSON file (e.g. `service_account.json`).
+   - Move this file to the root of the project directory.
+
+2. **Share Your Google Sheet**:
+   - Open the target Google Sheet in your browser.
+   - Click "Share" and invite the email address of the Service Account (found in `service_account.json` as `client_email`) with **Editor** permissions.
+
+3. **Configure Environment Variables**:
+   Edit your `.env` file to switch to `live` mode and add your sheet details:
    ```env
-   DB_ENGINE=postgres
-   USE_MOCK_SHEETS=false
-   GOOGLE_SHEET_KEY=your_spreadsheet_key_here
-   GOOGLE_SHEET_TAB=Sheet1
-   ```
-4. Run the production pipeline:
-   ```bash
-   python -m src.main
+   APP_MODE=live
+   LIVE_SERVICE_ACCOUNT_FILE=service_account.json
+   LIVE_GOOGLE_SHEET_KEY=your_spreadsheet_key_from_url
+   LIVE_GOOGLE_SHEET_TAB=Sheet1
+   LIVE_DB_PATH=candidates_live.db
+   SYNC_INTERVAL_SECONDS=300
    ```
 
-### 5. Run the Test Suite
-Ensure the logical correctness of the synchronization system, rate limiter, and CDC engine:
-```bash
-python -m pytest
-```
+4. **Execute**:
+   Run the orchestrator:
+   ```bash
+   python -m src.main --once
+   ```
+   Now edit a cell in the Google Sheet in your browser, run it again, and you'll see exactly `1` row updated!

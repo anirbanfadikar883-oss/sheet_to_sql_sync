@@ -1,157 +1,141 @@
-import logging
 import sqlite3
-import datetime
-import asyncpg
-import aiosqlite
+import logging
 from src.config import settings
 
 logger = logging.getLogger("deltasync.database")
 
 class DatabaseManager:
     def __init__(self):
-        # Postgres connection pool
-        self.pg_pool = None
-        # SQLite connection
-        self.sqlite_conn = None
+        self.conn = None
 
-    async def connect(self):
-        """Establish connection pool or connection based on configured engine."""
-        if settings.DB_ENGINE == "postgres":
-            if not self.pg_pool:
-                logger.info("Initializing PostgreSQL database connection pool...")
-                self.pg_pool = await asyncpg.create_pool(
-                    user=settings.DB_USER,
-                    password=settings.DB_PASSWORD,
-                    database=settings.DB_NAME,
-                    host=settings.DB_HOST,
-                    port=settings.DB_PORT,
-                    min_size=1,
-                    max_size=10
-                )
-        else:
-            if not self.sqlite_conn:
-                logger.info(f"Initializing SQLite connection to local file '{settings.DB_SQLITE_PATH}'...")
-                self.sqlite_conn = await aiosqlite.connect(settings.DB_SQLITE_PATH)
-                self.sqlite_conn.row_factory = sqlite3.Row
+    def connect(self):
+        """Establish SQLite connection."""
+        if not self.conn:
+            db_path = settings.DB_PATH
+            logger.info(f"Connecting to SQLite database: {db_path}")
+            self.conn = sqlite3.connect(db_path)
+            self.conn.row_factory = sqlite3.Row
+        return self.conn
 
-    async def disconnect(self):
-        """Close connection pools or open connections gracefully."""
-        if self.pg_pool:
-            logger.info("Closing PostgreSQL database connection pool...")
-            await self.pg_pool.close()
-            self.pg_pool = None
-        if self.sqlite_conn:
-            logger.info("Closing SQLite database connection...")
-            await self.sqlite_conn.close()
-            self.sqlite_conn = None
+    def disconnect(self):
+        """Close SQLite connection."""
+        if self.conn:
+            logger.info("Closing SQLite connection.")
+            self.conn.close()
+            self.conn = None
 
-    async def init_db(self):
-        """Run database migrations and schema checks."""
-        await self.connect()
-        logger.info(f"Running database schema check for engine '{settings.DB_ENGINE}'...")
-
-        create_table_sql = """
+    def init_db(self):
+        """Initialize database schema."""
+        self.connect()
+        cursor = self.conn.cursor()
+        
+        # Target sync table
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS candidates (
-                row_number INTEGER PRIMARY KEY,
-                candidate_id VARCHAR(50),
-                first_name VARCHAR(100),
-                last_name VARCHAR(100),
-                email VARCHAR(150),
-                phone VARCHAR(30),
-                alternate_phone VARCHAR(30),
-                dob VARCHAR(30),
-                gender VARCHAR(20),
-                current_location VARCHAR(100),
-                preferred_location VARCHAR(100),
-                highest_qualification VARCHAR(100),
-                graduation_year INTEGER,
-                total_experience_years INTEGER,
-                current_company VARCHAR(150),
-                current_designation VARCHAR(150),
-                current_ctc INTEGER,
-                expected_ctc INTEGER,
-                notice_period_days INTEGER,
-                skills TEXT,
-                resume_status VARCHAR(50),
-                resume_path VARCHAR(255),
-                recruiter_name VARCHAR(100),
-                sourcing_channel VARCHAR(100),
-                sourcing_date VARCHAR(30),
-                screening_status VARCHAR(50),
-                interview_date VARCHAR(30),
-                interview_feedback TEXT,
-                offer_status VARCHAR(50),
-                joining_date VARCHAR(30),
-                remarks TEXT,
-                is_deleted BOOLEAN DEFAULT FALSE,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                row_number   INTEGER PRIMARY KEY,
+                candidate_id TEXT,
+                full_name    TEXT,
+                phone        TEXT,
+                email        TEXT,
+                status       TEXT,
+                recruiter    TEXT,
+                interview_date TEXT,
+                remarks      TEXT,
+                is_deleted   INTEGER DEFAULT 0,
+                updated_at   TEXT DEFAULT CURRENT_TIMESTAMP
             );
-        """
+        """)
+        
+        # CDC Row hash store
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS row_hashes (
+                row_number   INTEGER PRIMARY KEY,
+                md5_hash     TEXT NOT NULL,
+                synced_at    TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        
+        # Indexes for query optimization
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_candidates_phone ON candidates(phone);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_candidates_cid ON candidates(candidate_id);")
+        
+        self.conn.commit()
+        logger.info("SQLite database initialized successfully.")
 
-        if settings.DB_ENGINE == "postgres":
-            async with self.pg_pool.acquire() as conn:
-                await conn.execute(create_table_sql)
-                await conn.execute("CREATE INDEX IF NOT EXISTS idx_candidates_phone ON candidates(phone);")
-                await conn.execute("CREATE INDEX IF NOT EXISTS idx_candidates_cid ON candidates(candidate_id);")
-        else:
-            await self.sqlite_conn.execute(create_table_sql)
-            await self.sqlite_conn.execute("CREATE INDEX IF NOT EXISTS idx_candidates_phone ON candidates(phone);")
-            await self.sqlite_conn.execute("CREATE INDEX IF NOT EXISTS idx_candidates_cid ON candidates(candidate_id);")
-            await self.sqlite_conn.commit()
+    def get_hashes(self, row_numbers: list) -> dict:
+        """Bulk fetch cached row hashes for specified row numbers."""
+        if not row_numbers:
+            return {}
+        
+        self.connect()
+        cursor = self.conn.cursor()
+        
+        # SQLite parameter binding limit is 999. Chunk to be safe.
+        chunk_size = 500
+        hash_map = {}
+        
+        for i in range(0, len(row_numbers), chunk_size):
+            chunk = row_numbers[i:i + chunk_size]
+            placeholders = ",".join(["?"] * len(chunk))
+            query = f"SELECT row_number, md5_hash FROM row_hashes WHERE row_number IN ({placeholders})"
+            cursor.execute(query, chunk)
+            rows = cursor.fetchall()
+            for r in rows:
+                hash_map[r["row_number"]] = r["md5_hash"]
+                
+        return hash_map
 
-        logger.info("Database schema checks completed.")
-
-    async def upsert_candidates(self, candidates_data: list):
+    def upsert_candidates(self, batch: list):
         """
-        Executes a bulk upsert of candidate rows.
-        Each candidate_data is a tuple containing the 32 schema values in order:
-        (row_number, candidate_id, first_name, last_name, email, phone, alternate_phone, dob, gender,
-         current_location, preferred_location, highest_qualification, graduation_year, total_experience_years,
-         current_company, current_designation, current_ctc, expected_ctc, notice_period_days, skills,
-         resume_status, resume_path, recruiter_name, sourcing_channel, sourcing_date, screening_status,
-         interview_date, interview_feedback, offer_status, joining_date, remarks, is_deleted)
+        Bulk upserts candidate records.
+        Each record tuple: (row_number, candidate_id, full_name, phone, email, status, recruiter, interview_date, remarks, is_deleted)
         """
-        if not candidates_data:
+        if not batch:
             return
+        
+        self.connect()
+        cursor = self.conn.cursor()
+        
+        query = """
+            INSERT INTO candidates (
+                row_number, candidate_id, full_name, phone, email, 
+                status, recruiter, interview_date, remarks, is_deleted, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(row_number) DO UPDATE SET
+                candidate_id=excluded.candidate_id,
+                full_name=excluded.full_name,
+                phone=excluded.phone,
+                email=excluded.email,
+                status=excluded.status,
+                recruiter=excluded.recruiter,
+                interview_date=excluded.interview_date,
+                remarks=excluded.remarks,
+                is_deleted=excluded.is_deleted,
+                updated_at=CURRENT_TIMESTAMP
+        """
+        cursor.executemany(query, batch)
+        self.conn.commit()
+        logger.info(f"Upserted {len(batch)} candidate records to DB.")
 
-        columns = [
-            "row_number", "candidate_id", "first_name", "last_name", "email", "phone",
-            "alternate_phone", "dob", "gender", "current_location", "preferred_location",
-            "highest_qualification", "graduation_year", "total_experience_years", "current_company", "current_designation",
-            "current_ctc", "expected_ctc", "notice_period_days", "skills", "resume_status",
-            "resume_path", "recruiter_name", "sourcing_channel", "sourcing_date", "screening_status",
-            "interview_date", "interview_feedback", "offer_status", "joining_date", "remarks", "is_deleted"
-        ]
-
-        if settings.DB_ENGINE == "postgres":
-            # Postgres bulk insert query with $1, $2, ... placeholders
-            placeholders = ", ".join([f"${i}" for i in range(1, len(columns) + 1)])
-            update_assignments = ", ".join([f"{col} = EXCLUDED.{col}" for col in columns if col != "row_number"])
-            
-            query = f"""
-                INSERT INTO candidates ({", ".join(columns)}, updated_at)
-                VALUES ({placeholders}, CURRENT_TIMESTAMP)
-                ON CONFLICT (row_number)
-                DO UPDATE SET
-                    {update_assignments},
-                    updated_at = CURRENT_TIMESTAMP;
-            """
-            async with self.pg_pool.acquire() as conn:
-                await conn.executemany(query, candidates_data)
-        else:
-            # SQLite bulk insert query with ? placeholders
-            placeholders = ", ".join(["?" for _ in range(len(columns))])
-            update_assignments = ", ".join([f"{col} = excluded.{col}" for col in columns if col != "row_number"])
-            
-            query = f"""
-                INSERT INTO candidates ({", ".join(columns)}, updated_at)
-                VALUES ({placeholders}, CURRENT_TIMESTAMP)
-                ON CONFLICT (row_number)
-                DO UPDATE SET
-                    {update_assignments},
-                    updated_at = CURRENT_TIMESTAMP;
-            """
-            await self.sqlite_conn.executemany(query, candidates_data)
-            await self.sqlite_conn.commit()
+    def set_hashes(self, hash_map: dict):
+        """Bulk upsert row hashes."""
+        if not hash_map:
+            return
+        
+        self.connect()
+        cursor = self.conn.cursor()
+        
+        batch = [(row_num, md5_hash) for row_num, md5_hash in hash_map.items()]
+        
+        query = """
+            INSERT INTO row_hashes (row_number, md5_hash, synced_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(row_number) DO UPDATE SET
+                md5_hash=excluded.md5_hash,
+                synced_at=CURRENT_TIMESTAMP
+        """
+        cursor.executemany(query, batch)
+        self.conn.commit()
+        logger.debug(f"Saved {len(hash_map)} hashes to row_hashes table.")
 
 db = DatabaseManager()

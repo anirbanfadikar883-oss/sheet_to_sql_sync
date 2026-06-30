@@ -1,5 +1,10 @@
 # Environment settings
 .env
+service_account.json
+
+# Databases
+*.db
+*.db-journal
 
 # Python build and caches
 __pycache__/
@@ -21,8 +26,3 @@ env/
 *.njsproj
 *.sln
 *.swp
-
-# Generated mock data & databases
-candidates_dummy.csv
-*.db
-

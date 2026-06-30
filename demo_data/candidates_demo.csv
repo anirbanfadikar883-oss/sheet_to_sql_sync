@@ -1,0 +1,51 @@
+candidate_id,full_name,phone,email,status,recruiter,interview_date,remarks
+CAN1001,Ravi Das,9404954479,ravi.das10@example.com,Screening,Sneha,2026-07-19,Strong Python background.
+CAN1002,Ritu Nair,9460308954,ritu.nair95@example.com,Offer Made,Rahul,2026-07-09,Strong Python background.
+CAN1003,Arjun Kumar,9763601805,arjun.kumar80@example.com,Interview Scheduled,Sneha,2026-07-18,No-show for interview.
+CAN1004,Pooja Mukherjee,9164468720,pooja.mukherjee40@example.com,Lineup,Rahul,2026-07-21,No-show for interview.
+CAN1005,Ananya Deshmukh,9490348359,ananya.deshmukh25@example.com,Lineup,Sneha,2026-07-22,"CTC expectations out of budget, negotiating."
+CAN1006,Sneha Roy,9558512850,sneha.roy42@example.com,Lineup,Rahul,2026-07-21,"Offered signed, joining next month."
+CAN1007,Anita Mehta,9905207855,anita.mehta67@example.com,Rejected,Rahul,2026-07-02,"Offered signed, joining next month."
+CAN1008,Kavita Reddy,9848374744,kavita.reddy19@example.com,Offer Made,Rahul,2026-07-19,No-show for interview.
+CAN1009,Deepak Rao,9628129915,deepak.rao29@example.com,Interview Scheduled,Priya,2026-07-08,Rescheduled interview for next Tuesday.
+,,,rohan.mehta90@example.com,Screening,Rahul,2026-07-23,Good fit for junior developer role.
+CAN1011,Ritu Nair,9301440201,ritu.nair21@example.com,Offer Made,Rahul,2026-07-11,Lacks production experience.
+CAN1012,Vijay Kulkarni,9795171141,vijay.kulkarni83@example.com,Lineup,Rahul,2026-07-19,"CTC expectations out of budget, negotiating."
+CAN1013,Sanjay Reddy,9668022333,sanjay.reddy10@example.com,Rejected,Rahul,2026-07-28,Rescheduled interview for next Tuesday.
+CAN1014,Kiran Singh,9880798346,kiran.singh41@example.com,Offer Made,Rahul,2026-07-16,Good fit for junior developer role.
+CAN1015,Nikhil Gupta,9755097828,nikhil.gupta25@example.com,Rejected,Priya,2026-07-26,Need second technical opinion.
+CAN1016,Ravi Pillai,9431151504,ravi.pillai72@example.com,Rejected,Sneha,2026-07-16,"Offered signed, joining next month."
+CAN1017,Alok Joshi,9412518887,alok.joshi69@example.com,Interview Scheduled,Sneha,2026-07-13,
+CAN1018,Kavita Pandey,9932051649,kavita.pandey32@example.com,Screening,Priya,2026-07-27,"Offered signed, joining next month."
+CAN1019,Ritu Patel,9930068286,ritu.patel26@example.com,Lineup,Sneha,2026-07-22,Rescheduled interview for next Tuesday.
+CAN1020,Deepak Choudhury,9939699543,deepak.choudhury50@example.com,Screening,Rahul,2026-07-22,"CTC expectations out of budget, negotiating."
+CAN1021,Manish Choudhury,9861164013,manish.choudhury88@example.com,Interview Scheduled,Priya,2026-07-26,"Offered signed, joining next month."
+CAN1022,Kiran Mukherjee,9582556570,kiran.mukherjee34@example.com,Screening,Sneha,2026-07-04,
+CAN1023,Karan Kumar,9743604382,karan.kumar12@example.com,Lineup,Priya,2026-07-03,Good fit for junior developer role.
+CAN1024,Rahul Patel,9899628372,rahul.patel20@example.com,Lineup,Priya,2026-07-18,Need second technical opinion.
+CAN1025,Deepak Gupta,9186369369,deepak.gupta80@example.com,Offer Made,Rahul,2026-07-28,Excellent communication skills.
+CAN1026,Anita Pillai,9509968833,anita.pillai85@example.com,Offer Made,Priya,2026-07-13,Rescheduled interview for next Tuesday.
+CAN1027,Rohan Rao,9409186395,rohan.rao99@example.com,Interview Scheduled,Sneha,2026-07-27,
+CAN1028,Sneha Deshmukh,9998509533,sneha.deshmukh73@example.com,Screening,Priya,2026-07-16,Strong Python background.
+CAN1029,Vikram Singh,9682782626,vikram.singh44@example.com,Rejected,Priya,2026-07-09,Strong Python background.
+CAN1030,Sanjay Joshi,9865800804,sanjay.joshi60@example.com,Screening,Sneha,2026-07-21,"CTC expectations out of budget, negotiating."
+CAN1031,Rahul Mishra,9120763067,rahul.mishra75@example.com,Interview Scheduled,Priya,2026-07-14,"Offered signed, joining next month."
+CAN1032,Rahul Singh,9839035214,rahul.singh67@example.com,Rejected,Rahul,2026-07-07,Lacks production experience.
+CAN1033,Kavita Bose,9956080015,kavita.bose92@example.com,Lineup,Sneha,2026-07-18,Need second technical opinion.
+CAN1034,Aditya Mishra,9914856674,aditya.mishra13@example.com,Lineup,Sneha,2026-07-20,Lacks production experience.
+CAN1035,Manish Rao,9697267955,manish.rao87@example.com,Offer Made,Priya,2026-07-14,Rescheduled interview for next Tuesday.
+CAN1036,Sneha Kumar,9328446047,sneha.kumar61@example.com,Screening,Rahul,2026-07-01,Need second technical opinion.
+CAN1037,Ritu Kumar,9629723051,ritu.kumar72@example.com,Interview Scheduled,Sneha,2026-07-18,
+CAN1038,Ravi Bose,9319035120,ravi.bose22@example.com,Interview Scheduled,Sneha,2026-07-25,"CTC expectations out of budget, negotiating."
+CAN1039,Sanjay Kumar,9676869645,sanjay.kumar24@example.com,Screening,Priya,2026-07-04,Excellent communication skills.
+CAN1040,Deepak Verma,9993530166,deepak.verma25@example.com,Interview Scheduled,Priya,2026-07-19,Rescheduled interview for next Tuesday.
+CAN1041,Ritu Kulkarni,9722003463,ritu.kulkarni22@example.com,Screening,Rahul,2026-07-13,Strong Python background.
+CAN1042,Vikram Sharma,9290763801,vikram.sharma84@example.com,Rejected,Sneha,2026-07-24,No-show for interview.
+CAN1043,Ishaan Mehta,9368084811,ishaan.mehta48@example.com,Rejected,Sneha,2026-07-18,Rescheduled interview for next Tuesday.
+CAN1044,Manish Patel,9665881087,manish.patel57@example.com,Interview Scheduled,Priya,2026-07-14,Excellent communication skills.
+CAN1045,Nikhil Reddy,9726561714,nikhil.reddy15@example.com,Screening,Rahul,2026-07-14,Excellent communication skills.
+CAN1046,Pooja Choudhury,9345161917,pooja.choudhury67@example.com,Rejected,Priya,2026-07-25,"CTC expectations out of budget, negotiating."
+CAN1047,Sunita Bose,9273367233,sunita.bose82@example.com,Offer Made,Sneha,2026-07-06,Excellent communication skills.
+CAN1048,Sneha Choudhury,9122469934,sneha.choudhury14@example.com,Screening,Rahul,2026-07-26,"Offered signed, joining next month."
+CAN1049,Sneha Gupta,9691966663,sneha.gupta43@example.com,Interview Scheduled,Priya,2026-07-12,"Offered signed, joining next month."
+CAN1050,Vijay Bose,9674991475,vijay.bose48@example.com,Lineup,Sneha,2026-07-11,"Offered signed, joining next month."

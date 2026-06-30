@@ -1,12 +1,11 @@
-import asyncio
-import logging
 import sys
 import time
+import argparse
+import logging
+from datetime import datetime
 from src.config import settings
 from src.database import db
-from src.cache import cache
 from src.sheets_client import sheets_client
-from src.rate_limiter import TokenBucketRateLimiter
 from src.sync_engine import SyncEngine
 
 # Configure structured console logging
@@ -17,66 +16,70 @@ logging.basicConfig(
 )
 logger = logging.getLogger("deltasync.main")
 
-async def run_pipeline():
-    logger.info("==================================================")
-    logger.info("        DeltaSync Pipeline Starting              ")
-    logger.info("==================================================")
-    logger.info(f"Database Engine: {settings.DB_ENGINE.upper()}")
-    logger.info(f"Sheets Mode:     {'MOCK (CSV)' if settings.USE_MOCK_SHEETS else 'LIVE (Google Sheets API)'}")
+def run_sync_cycle():
+    start_time = time.monotonic()
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
-    # 1. Connect to Database (SQLite / Postgres) and Cache (In-Memory / Redis)
-    await db.init_db()
-    await cache.connect()
+    try:
+        # 1. Fetch records (Live Google Sheet or Local CSV)
+        records = sheets_client.fetch_records()
+        
+        # 2. Run sync engine
+        engine = SyncEngine()
+        metrics = engine.execute_sync(records)
+        
+        duration = time.monotonic() - start_time
+        
+        # Print output in the requested clean layout
+        print(f"\n[{timestamp}] Sync complete.")
+        print(f"  Total rows   : {metrics['total_records']}")
+        print(f"  Updated      : {metrics['updated']}")
+        print(f"  Skipped      : {metrics['skipped']}")
+        print(f"  Soft-deleted : {metrics['soft_deleted']}")
+        print(f"  Duration     : {duration:.2f}s\n")
+        
+    except Exception as e:
+        logger.error(f"Sync cycle failed: {str(e)}", exc_info=True)
 
-    # 2. Fetch candidate rows (Live Google Sheet or Local CSV)
-    start_fetch = time.monotonic()
-    records = await sheets_client.fetch_records()
-    fetch_duration = time.monotonic() - start_fetch
-    logger.info(f"Fetched {len(records)} candidate rows in {fetch_duration:.2f}s.")
-
-    if not records:
-        logger.warning("No records found to synchronize.")
-        await db.disconnect()
-        await cache.disconnect()
-        return
-
-    # 3. Initialize Token Bucket Rate Limiter and Sync Engine
-    # RATE_LIMIT_TOKENS sets the maximum bucket capacity.
-    # RATE_LIMIT_REFILL_RATE sets tokens refilled per second.
-    rate_limiter = TokenBucketRateLimiter(
-        max_tokens=settings.RATE_LIMIT_TOKENS,
-        refill_rate=settings.RATE_LIMIT_REFILL_RATE
+def main():
+    parser = argparse.ArgumentParser(description="DeltaSync - Google Sheets to SQLite Sync Engine")
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run synchronization once and exit immediately."
     )
-    engine = SyncEngine(rate_limiter)
+    args = parser.parse_args()
+
+    logger.info("==================================================")
+    logger.info("   DeltaSync Pipeline Initialize (Synchronous)   ")
+    logger.info("==================================================")
+    logger.info(f"APP_MODE:       {settings.APP_MODE.upper()}")
+    logger.info(f"DB Path:        {settings.DB_PATH}")
+    if settings.APP_MODE == "live":
+        logger.info(f"Sheet Key:      {settings.GOOGLE_SHEET_KEY}")
+        logger.info(f"Sheet Tab:      {settings.GOOGLE_SHEET_TAB}")
+    else:
+        logger.info(f"Mock CSV Path:  {settings.CSV_PATH}")
+    logger.info("==================================================")
+
+    # Initialize DB (creates tables and connection)
+    db.init_db()
 
     try:
-        # Run 1: Main synchronization
-        logger.info("=== Starting CDC Synchronization Run ===")
-        start_sync = time.monotonic()
-        result = await engine.execute_sync(records)
-        sync_duration = time.monotonic() - start_sync
-        
-        logger.info(f"Sync complete in {sync_duration:.2f}s.")
-        logger.info(f"Metrics: {result.get('metrics', {})}")
-
-        # Run 2: Redundant check (runs CDC immediately again)
-        # Hash checks should instantly skip 100% of the rows.
-        logger.info("=== Starting Redundant CDC Verification Run ===")
-        start_sync_2 = time.monotonic()
-        result_2 = await engine.execute_sync(records)
-        sync_duration_2 = time.monotonic() - start_sync_2
-        
-        logger.info(f"Verification complete in {sync_duration_2:.2f}s (All operations should be skipped).")
-        logger.info(f"Metrics: {result_2.get('metrics', {})}")
-
-    except Exception as e:
-        logger.error(f"Pipeline execution crashed: {str(e)}", exc_info=True)
+        if args.once:
+            logger.info("Running single sync cycle (--once)...")
+            run_sync_cycle()
+        else:
+            logger.info(f"Starting scheduler loop (Sync interval: {settings.SYNC_INTERVAL_SECONDS}s).")
+            logger.info("Press Ctrl+C to terminate.")
+            while True:
+                run_sync_cycle()
+                time.sleep(settings.SYNC_INTERVAL_SECONDS)
+    except KeyboardInterrupt:
+        logger.info("Scheduler interrupted by user. Exiting...")
     finally:
-        # 4. Gracefully disconnect database and cache
-        await db.disconnect()
-        await cache.disconnect()
-        logger.info("DeltaSync Pipeline execution complete.")
-        logger.info("==================================================")
+        db.disconnect()
+        logger.info("DeltaSync Pipeline shutdown.")
 
 if __name__ == "__main__":
-    asyncio.run(run_pipeline())
+    main()

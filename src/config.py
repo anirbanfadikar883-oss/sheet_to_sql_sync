@@ -1,40 +1,28 @@
 import os
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
 
-class Settings(BaseSettings):
-    # Database Configuration
-    DB_ENGINE: str = "sqlite"  # 'sqlite' or 'postgres'
-    DB_SQLITE_PATH: str = "candidates.db"
-    
-    # PostgreSQL Configuration
-    DB_HOST: str = "localhost"
-    DB_PORT: int = 5432
-    DB_USER: str = "postgres"
-    DB_PASSWORD: str = "postgres"
-    DB_NAME: str = "deltasync"
+# Load from .env file in the repository root
+root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+env_path = os.path.join(root_dir, ".env")
+load_dotenv(env_path)
 
-    # Redis Configuration
-    REDIS_HOST: str = "localhost"
-    REDIS_PORT: int = 6379
-
-    # Google Sheets Configuration
-    GOOGLE_SHEET_KEY: str = ""
-    GOOGLE_SHEET_TAB: str = "Sheet1"
-    GOOGLE_SERVICE_ACCOUNT_FILE: str = "service_account.json"
-    USE_MOCK_SHEETS: bool = True
-
-    # Sync Configuration
-    SYNC_BATCH_SIZE: int = 1000
-
-    # Rate Limiter Configuration
-    RATE_LIMIT_TOKENS: int = 100
-    RATE_LIMIT_REFILL_RATE: int = 10
-
-    # Load from .env file relative to the src folder
-    model_config = SettingsConfigDict(
-        env_file=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"),
-        env_file_encoding="utf-8",
-        extra="ignore"
-    )
+class Settings:
+    def __init__(self):
+        self.APP_MODE = os.getenv("APP_MODE", "demo").lower()
+        self.SYNC_INTERVAL_SECONDS = int(os.getenv("SYNC_INTERVAL_SECONDS", 300))
+        
+        if self.APP_MODE == "live":
+            self.GOOGLE_SERVICE_ACCOUNT_FILE = os.getenv("LIVE_SERVICE_ACCOUNT_FILE", "service_account.json")
+            self.GOOGLE_SHEET_KEY = os.getenv("LIVE_GOOGLE_SHEET_KEY", "")
+            self.GOOGLE_SHEET_TAB = os.getenv("LIVE_GOOGLE_SHEET_TAB", "Sheet1")
+            self.DB_PATH = os.getenv("LIVE_DB_PATH", "candidates_live.db")
+            self.CSV_PATH = None
+        else:
+            # Demo mode default
+            self.DB_PATH = os.getenv("DEMO_DB_PATH", "candidates_demo.db")
+            self.CSV_PATH = os.path.join(root_dir, "demo_data", "candidates_demo.csv")
+            self.GOOGLE_SERVICE_ACCOUNT_FILE = None
+            self.GOOGLE_SHEET_KEY = None
+            self.GOOGLE_SHEET_TAB = None
 
 settings = Settings()
